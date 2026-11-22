@@ -1,0 +1,43 @@
+name: Radar Diario de Licitacoes PNCP
+
+on:
+  schedule:
+    # Executa todos os dias às 10:30 UTC (07:30 no horário de Brasília)
+    - cron: '30 10 * * *'
+  workflow_dispatch:
+    # Permite executar manualmente pela aba "Actions" do GitHub
+
+permissions:
+  contents: write
+
+jobs:
+  buscar-editais:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Baixar código do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Instalar dependências
+        run: pip install requests
+
+      - name: Executar varredura nacional no PNCP
+        env:
+          SMTP_SERVER: ${{ secrets.SMTP_SERVER }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          EMAIL_REMETENTE: ${{ secrets.EMAIL_REMETENTE }}
+          EMAIL_SENHA: ${{ secrets.EMAIL_SENHA }}
+          EMAIL_DESTINO: ${{ secrets.EMAIL_DESTINO }}
+        run: python radar_pncp.py
+
+      - name: Salvar histórico de editais já enviados
+        run: |
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add historico_enviados.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Atualiza historico de editais enviados" && git push)

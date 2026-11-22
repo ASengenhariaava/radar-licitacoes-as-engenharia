@@ -195,7 +195,7 @@ def montar_link_pncp(item: dict) -> str:
 def buscar_licitacoes() -> list[dict]:
     fuso_br = timezone(timedelta(hours=-3))
     agora_br = datetime.now(fuso_br)
-    ontem_br = agora_br - timedelta(days=1)
+    ontem_br = agora_br - timedelta(days=7)
 
     data_inicial = ontem_br.strftime("%Y%m%d")
     data_final = agora_br.strftime("%Y%m%d")

@@ -219,7 +219,7 @@ def buscar_licitacoes() -> list[dict]:
                 "dataFinal": data_final,
                 "codigoModalidadeContratacao": mod,
                 "pagina": pagina,
-                "tamanhoPagina": 500,
+                "tamanhoPagina": 50,
             }
 
             try:

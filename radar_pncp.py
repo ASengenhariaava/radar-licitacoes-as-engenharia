@@ -320,7 +320,7 @@ def enviar_email(resultados):
         server.starttls()
         server.ehlo()
         smtp_user = "resend" if "resend.com" in smtp_server else email_remetente
-server.login(smtp_user, email_senha)
+        server.login(smtp_user, email_senha)
         server.sendmail(email_remetente, destinatarios, msg.as_string())
 
     print(f"E-mail enviado com sucesso para: {', '.join(destinatarios)}")

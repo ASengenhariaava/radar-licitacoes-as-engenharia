@@ -1,64 +1,137 @@
 import os
+import csv
+import io
 import json
 import time
 import smtplib
+import unicodedata
 import requests
 import fitz  # PyMuPDF
 from datetime import datetime, timedelta
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.mime.base import MIMEBase
+from email import encoders
 
 # ==============================================================================
-# CONFIGURAÇÕES DO RADAR - A S ENGENHARIA
+# CONFIGURAÇÕES DO RADAR E GESTÃO - A S ENGENHARIA
 # ==============================================================================
 HISTORICO_FILE = "historico_editais.json"
-DIAS_RETROATIVOS = 1  # Janela diária (para testes manuais amplos, altere para 7)
+DIAS_RETROATIVOS = 1  # Janela diária (para testes amplos, altere para 7)
 
-# Modalidades PNCP:
 # 4 = Concorrência Eletrônica, 6 = Pregão Eletrônico, 8 = Dispensa, 12 = Credenciamento
 MODALIDADES = [4, 6, 8, 12]
 
-# Palavras-chave estratégicas do escopo da A S Engenharia
-PALAVRAS_CHAVE = [
-    "avaliação de imóveis",
-    "avaliacao de imoveis",
-    "avaliação de imóvel",
-    "avaliacao de imovel",
-    "laudo de avaliação",
-    "laudo de avaliacao",
-    "engenharia de avaliações",
-    "engenharia de avaliacoes",
-    "nbr 14653",
-    "insalubridade",
-    "periculosidade",
-    "ltcat",
-    "pgr",
-    "pcmso",
-    "segurança do trabalho",
-    "seguranca do trabalho",
-    "engenharia de segurança",
-    "engenharia de seguranca",
-    "prevenção e combate a incêndio",
-    "prevencao e combate a incendio",
-    "ppci",
-    "avcb",
-    "clcb",
-    "projeto de incêndio",
-    "projeto de incendio",
-    "georreferenciamento",
-    "levantamento planialtimétrico",
-    "levantamento planialtimetrico",
-    "topografia",
-    "perícia de engenharia",
-    "pericia de engenharia",
-    "laudo técnico de engenharia",
-    "laudo tecnico de engenharia",
+# Categorização automática por área técnica (não precisa duplicar com/sem acento)
+NICHOS_PALAVRAS = {
+    "Avaliação de Imóveis": [
+        "avaliacao de imoveis",
+        "avaliacao de imovel",
+        "laudo de avaliacao",
+        "engenharia de avaliacoes",
+        "nbr 14653",
+        "valor de mercado",
+        "valor locaticio",
+        "revisao de aluguel",
+        "desapropriacao",
+        "dacao em pagamento",
+        "alienacao de imoveis",
+        "planta generica de valores",
+        "regularizacao fundiaria",
+        "reurb",
+        "credenciamento de engenheiros",
+        "credenciamento de peritos",
+    ],
+    "Segurança do Trabalho (NR-15/16)": [
+        "insalubridade",
+        "periculosidade",
+        "ltcat",
+        "pgr",
+        "pcmso",
+        "nr-15",
+        "nr 15",
+        "nr-16",
+        "nr 16",
+        "laudo ergonomico",
+        "analise ergonomica",
+        "higiene ocupacional",
+        "seguranca do trabalho",
+        "engenharia de seguranca",
+        "agentes nocivos",
+    ],
+    "Incêndio (PPCI/CLCB/AVCB)": [
+        "prevencao e combate a incendio",
+        "seguranca contra incendio",
+        "incendio e panico",
+        "ppci",
+        "avcb",
+        "clcb",
+        "projeto de incendio",
+        "corpo de bombeiros",
+        "inspecao predial",
+        "laudo de estabilidade",
+    ],
+    "Georreferenciamento / Topografia": [
+        "georreferenciamento",
+        "levantamento planialtimetrico",
+        "levantamento topografico",
+        "topografia",
+        "incra",
+        "sigef",
+        "retificacao de area",
+        "desmembramento",
+        "usucapiao",
+        "cadastro ambiental rural",
+    ],
+    "Perícia / Laudo Técnico": [
+        "pericia de engenharia",
+        "pericia tecnica",
+        "laudo tecnico de engenharia",
+        "parecer tecnico de engenharia",
+        "assistente tecnico",
+        "vistoria cautelar",
+        "patologia das construcoes",
+    ],
+}
+
+# Termos que descartam o edital automaticamente (evita falso positivo)
+PALAVRAS_NEGATIVAS = [
+    "avaliacao de desempenho",
+    "avaliacao psicologica",
+    "avaliacao medica",
+    "avaliacao escolar",
+    "avaliacao educacional",
+    "avaliacao nutricional",
+    "avaliacao fisica",
+    "avaliacao de bens moveis",
+    "leilao de veiculos",
+    "veiculos inserviveis",
+    "sucata",
+    "recarga de extintor",
+    "recarga de extintores",
+    "aquisicao de extintor",
+    "aquisicao de extintores",
+    "compra de extintores",
+    "fornecimento de epi",
+    "aquisicao de epi",
+    "medicamentos",
+    "merenda escolar",
+    "material de expediente",
 ]
 
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     "Accept": "application/json",
 }
+
+
+def normalizar_texto(texto):
+    """Remove acentos e converte para minúsculas para comparação exata."""
+    if not texto:
+        return ""
+    nfkd = unicodedata.normalize("NFKD", texto)
+    sem_acento = "".join(c for c in nfkd if not unicodedata.combining(c))
+    return sem_acento.lower()
 
 
 def carregar_historico():
@@ -72,35 +145,48 @@ def carregar_historico():
 
 
 def salvar_historico(historico_set):
-    # Mantém os últimos 5.000 registros para evitar crescimento infinito do arquivo
     lista_recente = list(historico_set)[-5000:]
     with open(HISTORICO_FILE, "w", encoding="utf-8") as f:
         json.dump(lista_recente, f, ensure_ascii=False, indent=2)
 
 
-def texto_contem_palavra_chave(texto):
-    if not texto:
-        return []
-    texto_lower = texto.lower()
-    encontradas = [kw for kw in PALAVRAS_CHAVE if kw in texto_lower]
-    return list(set(encontradas))
+def classificar_texto(texto):
+    """Retorna (lista_nichos, lista_palavras_encontradas) aplicando filtro negativo."""
+    texto_norm = normalizar_texto(texto)
+    if not texto_norm:
+        return [], []
+
+    if any(neg in texto_norm for neg in PALAVRAS_NEGATIVAS):
+        return [], []
+
+    nichos_encontrados = set()
+    palavras_encontradas = set()
+
+    for nicho, lista_kw in NICHOS_PALAVRAS.items():
+        for kw in lista_kw:
+            if kw in texto_norm:
+                nichos_encontrados.add(nicho)
+                palavras_encontradas.add(kw)
+
+    return sorted(nichos_encontrados), sorted(palavras_encontradas)
 
 
 def verificar_anexos_pdf(cnpj, ano, sequencial):
-    """Consulta arquivos anexos da contratação no PNCP e busca palavras-chave nos PDFs."""
+    """Consulta arquivos anexos no PNCP e busca palavras-chave nos PDFs."""
     url_arquivos = (
         f"https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos"
     )
+    nichos_pdf = set()
     palavras_pdf = set()
     try:
         resp = requests.get(url_arquivos, headers=HEADERS, timeout=20)
         if resp.status_code != 200:
-            return []
+            return [], []
         arquivos = resp.json()
         if not isinstance(arquivos, list):
-            return []
+            return [], []
 
-        for arq in arquivos[:3]:  # Analisa até os 3 primeiros documentos (Edital/TR)
+        for arq in arquivos[:3]:
             uri = arq.get("uri") or arq.get("url")
             titulo = (arq.get("titulo") or "").lower()
             if not uri:
@@ -113,13 +199,44 @@ def verificar_anexos_pdf(cnpj, ano, sequencial):
             if pdf_resp.status_code == 200 and pdf_resp.content[:4] == b"%PDF":
                 with fitz.open(stream=pdf_resp.content, filetype="pdf") as doc:
                     texto_paginas = ""
-                    for page in doc[:15]:  # Lê as primeiras 15 páginas do edital/TR
+                    for page in doc[:15]:
                         texto_paginas += page.get_text("text") + "\n"
-                    achados = texto_contem_palavra_chave(texto_paginas)
-                    palavras_pdf.update(achados)
+                    n_achados, p_achados = classificar_texto(texto_paginas)
+                    nichos_pdf.update(n_achados)
+                    palavras_pdf.update(p_achados)
     except Exception:
         pass
-    return list(palavras_pdf)
+    return sorted(nichos_pdf), sorted(palavras_pdf)
+
+
+def parse_data_iso(data_str):
+    """Converte string ISO do PNCP em objeto datetime para ordenação e cálculo de prazo."""
+    if not data_str:
+        return datetime.max
+    try:
+        limpa = data_str.strip()[:19]
+        return datetime.strptime(limpa, "%Y-%m-%dT%H:%M:%S")
+    except Exception:
+        try:
+            return datetime.strptime(data_str.strip()[:10], "%Y-%m-%d")
+        except Exception:
+            return datetime.max
+
+
+def calcular_urgencia(dt_abertura):
+    if dt_abertura == datetime.max:
+        return ("Sem data definida", "#57606a", "#f6f8fa")
+    agora = datetime.now()
+    diff = dt_abertura - agora
+    horas = diff.total_seconds() / 3600
+    if horas < 0:
+        return ("Sessão iniciada / Encerrada", "#57606a", "#eaeef2")
+    elif horas <= 48:
+        return (f"URGENTE ({int(horas)}h restantes)", "#cf222e", "#ffebe9")
+    elif diff.days <= 5:
+        return (f"Em {diff.days} dia(s)", "#9a6700", "#fff8c5")
+    else:
+        return (f"Em {diff.days} dia(s)", "#1a7f37", "#dafbe1")
 
 
 def buscar_contratacoes_pncp():
@@ -181,33 +298,43 @@ def buscar_contratacoes_pncp():
                 objeto = item.get("objetoCompra", "") or ""
                 informacao_comp = item.get("informacaoComplementar", "") or ""
                 texto_base = f"{objeto} {informacao_comp}"
+                texto_norm = normalizar_texto(texto_base)
 
-                palavras_encontradas = texto_contem_palavra_chave(texto_base)
+                # Ignora imediatamente se contiver termo negativo
+                if any(neg in texto_norm for neg in PALAVRAS_NEGATIVAS):
+                    continue
 
-                # Se houver indício parcial de engenharia/laudo/projeto, verifica também o PDF
-                if not palavras_encontradas and any(
-                    termo in texto_base.lower()
-                    for termo in ["engenharia", "laudo", "perícia", "pericia", "avaliação", "avaliacao", "incêndio", "incendio"]
+                nichos, palavras = classificar_texto(texto_base)
+
+                if not palavras and any(
+                    termo in texto_norm
+                    for termo in ["engenharia", "laudo", "pericia", "avaliacao", "incendio", "topografia"]
                 ):
                     orgao_ent = item.get("orgaoEntidade", {})
                     cnpj = orgao_ent.get("cnpj")
                     ano = item.get("anoCompra")
                     seq = item.get("sequencialCompra")
                     if cnpj and ano and seq:
-                        palavras_encontradas = verificar_anexos_pdf(cnpj, ano, seq)
+                        nichos, palavras = verificar_anexos_pdf(cnpj, ano, seq)
 
-                if palavras_encontradas:
+                if palavras:
                     orgao = item.get("orgaoEntidade", {}).get("razaoSocial", "Órgão não informado")
                     unidade = item.get("unidadeOrgao", {})
                     municipio = unidade.get("municipioNome", "")
                     uf = unidade.get("ufSigla", "")
+                    uasg = unidade.get("codigoUnidade", "")
                     valor_est = item.get("valorTotalEstimado")
-                    data_abertura = item.get("dataAberturaProposta") or item.get("dataPublicacaoPncp") or ""
+                    data_abertura_raw = item.get("dataAberturaProposta") or ""
+                    data_encerramento_raw = item.get("dataEncerramentoProposta") or ""
+                    data_pub_raw = item.get("dataPublicacaoPncp") or ""
                     modalidade_nome = item.get("modalidadeNome", f"Modalidade {modalidade}")
-
-                    orgao_cnpj = item.get("orgaoEntidade", {}).get("cnpj", "")
+                    numero_compra = item.get("numeroCompra", "")
                     ano_compra = item.get("anoCompra", "")
+                    orgao_cnpj = item.get("orgaoEntidade", {}).get("cnpj", "")
                     seq_compra = item.get("sequencialCompra", "")
+
+                    dt_ref = parse_data_iso(data_abertura_raw or data_encerramento_raw)
+
                     link_pncp = (
                         f"https://pncp.gov.br/app/editais/{orgao_cnpj}/{ano_compra}/{seq_compra}"
                         if orgao_cnpj and ano_compra and seq_compra
@@ -217,13 +344,20 @@ def buscar_contratacoes_pncp():
                     novos_resultados.append(
                         {
                             "id": numero_controle,
+                            "processo": f"{numero_compra}/{ano_compra}".strip("/"),
+                            "uasg": uasg,
                             "orgao": orgao,
                             "local": f"{municipio}/{uf}".strip("/"),
+                            "uf": uf,
                             "modalidade": modalidade_nome,
-                            "objeto": objeto,
+                            "nicho": " | ".join(nichos) if nichos else "Engenharia Geral",
+                            "objeto": objeto.replace("\n", " ").strip(),
                             "valor": valor_est,
-                            "data_abertura": data_abertura,
-                            "palavras": ", ".join(sorted(palavras_encontradas)),
+                            "data_publicacao": data_pub_raw[:16].replace("T", " "),
+                            "data_abertura": data_abertura_raw[:16].replace("T", " "),
+                            "data_encerramento": data_encerramento_raw[:16].replace("T", " "),
+                            "dt_ordenacao": dt_ref,
+                            "palavras": ", ".join(palavras),
                             "link": link_pncp,
                         }
                     )
@@ -235,6 +369,7 @@ def buscar_contratacoes_pncp():
             pagina += 1
 
     salvar_historico(historico)
+    novos_resultados.sort(key=lambda x: x["dt_ordenacao"])
     return novos_resultados
 
 
@@ -245,6 +380,89 @@ def formatar_moeda(valor):
         return f"R$ {float(valor):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
     except Exception:
         return str(valor)
+
+
+def gerar_csv_planilha(resultados):
+    """Gera arquivo CSV separado por ponto e vírgula (padrão Excel Brasil) com colunas de gestão."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=";", lineterminator="\n")
+    writer.writerow([
+        "Status Triagem",
+        "Nicho A S Engenharia",
+        "Data/Hora Abertura",
+        "Data/Hora Encerramento",
+        "Modalidade",
+        "Processo",
+        "UASG",
+        "Órgão",
+        "Cidade/UF",
+        "Valor Estimado (R$)",
+        "Proposta Inicial (R$)",
+        "Piso Robô de Lances (R$)",
+        "Parceiro Vistoria Local",
+        "Objeto",
+        "Palavras-chave",
+        "Link PNCP",
+        "ID PNCP"
+    ])
+    for item in resultados:
+        valor_num = f"{float(item['valor']):.2f}".replace(".", ",") if item["valor"] is not None else ""
+        writer.writerow([
+            "Triagem",
+            item["nicho"],
+            item["data_abertura"],
+            item["data_encerramento"],
+            item["modalidade"],
+            item["processo"],
+            item["uasg"],
+            item["orgao"],
+            item["local"],
+            valor_num,
+            "",
+            "",
+            "",
+            item["objeto"],
+            item["palavras"],
+            item["link"],
+            item["id"]
+        ])
+    return buffer.getvalue().encode("utf-8-sig")
+
+
+def gerar_ics_calendario(resultados):
+    """Gera arquivo .ics para importar as datas de sessão/abertura no Google Agenda ou Outlook."""
+    linhas = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//A S Engenharia//Radar Licitacoes PNCP//PT",
+        "CALSCALE:GREGORIAN"
+    ]
+    agora_utc = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+    for item in resultados:
+        dt = item["dt_ordenacao"]
+        if dt == datetime.max:
+            continue
+        dt_inicio = dt.strftime("%Y%m%dT%H%M%S")
+        dt_fim = (dt + timedelta(hours=1)).strftime("%Y%m%dT%H%M%S")
+        resumo = f"[{item['nicho']}] {item['modalidade']} {item['processo']} - {item['orgao']} ({item['local']})"
+        descricao = f"Valor Estimado: {formatar_moeda(item['valor'])}\\nObjeto: {item['objeto'][:300]}\\nLink: {item['link']}"
+        linhas.extend([
+            "BEGIN:VEVENT",
+            f"UID:{item['id']}@asengenharia",
+            f"DTSTAMP:{agora_utc}",
+            f"DTSTART:{dt_inicio}",
+            f"DTEND:{dt_fim}",
+            f"SUMMARY:{resumo}",
+            f"DESCRIPTION:{descricao}",
+            "BEGIN:VALARM",
+            "TRIGGER:-PT60M",
+            "ACTION:DISPLAY",
+            "DESCRIPTION:Sessão PNCP em 1 hora",
+            "END:VALARM",
+            "END:VEVENT"
+        ])
+    linhas.append("END:VCALENDAR")
+    return "\r\n".join(linhas).encode("utf-8")
 
 
 def enviar_email(resultados):
@@ -261,28 +479,47 @@ def enviar_email(resultados):
     destinatarios = [e.strip() for e in email_destino.split(",") if e.strip()]
 
     if not all([smtp_server, email_remetente, email_senha, destinatarios]):
-        raise ValueError("Variáveis SMTP (SMTP_SERVER, EMAIL_REMETENTE, EMAIL_SENHA, EMAIL_DESTINO) incompletas.")
+        raise ValueError("Variáveis SMTP incompletas.")
 
     data_hoje = datetime.now().strftime("%d/%m/%Y %H:%M")
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = f"Radar PNCP ({data_hoje}) - {len(resultados)} oportunidade(s) A S Engenharia"
+    data_arquivo = datetime.now().strftime("%Y-%m-%d_%Hh%M")
+
+    msg = MIMEMultipart("mixed")
+    msg["Subject"] = f"Radar PNCP ({data_hoje}) - {len(resultados)} oportunidade(s) | A S Engenharia"
     msg["From"] = email_remetente
     msg["To"] = ", ".join(destinatarios)
 
+    linhas_tabela = ""
     blocos_html = ""
+
     for idx, item in enumerate(resultados, start=1):
+        texto_urg, cor_txt, cor_bg = calcular_urgencia(item["dt_ordenacao"])
+        data_exibicao = item["data_abertura"] or item["data_encerramento"] or "Ver no edital"
+
+        linhas_tabela += f"""
+        <tr style="border-bottom: 1px solid #d0d7de;">
+            <td style="padding: 8px; font-weight: bold;">#{idx}</td>
+            <td style="padding: 8px;">{data_exibicao}</td>
+            <td style="padding: 8px;"><span style="background:{cor_bg}; color:{cor_txt}; padding:2px 6px; border-radius:4px; font-weight:bold; font-size:11px;">{texto_urg}</span></td>
+            <td style="padding: 8px;">{item['nicho']}</td>
+            <td style="padding: 8px;">{item['local']}</td>
+            <td style="padding: 8px; font-weight: bold;">{formatar_moeda(item['valor'])}</td>
+        </tr>
+        """
+
         blocos_html += f"""
         <div style="border: 1px solid #d0d7de; border-radius: 8px; padding: 16px; margin-bottom: 16px; background-color: #ffffff;">
-            <div style="font-size: 12px; color: #57606a; margin-bottom: 4px;">
-                <strong>#{idx}</strong> | {item['modalidade']} | <strong>{item['local']}</strong>
+            <div style="font-size: 12px; color: #57606a; margin-bottom: 6px;">
+                <strong>#{idx}</strong> | <span style="background:#ddf4ff; color:#0969da; padding:2px 6px; border-radius:4px; font-weight:bold;">{item['nicho']}</span> | {item['modalidade']} {item['processo']} | <strong>{item['local']}</strong> (UASG: {item['uasg'] or 'N/D'})
             </div>
             <h3 style="margin: 0 0 8px 0; color: #0969da; font-size: 16px;">{item['orgao']}</h3>
             <p style="margin: 0 0 10px 0; color: #24292f; font-size: 14px; line-height: 1.4;">
                 <strong>Objeto:</strong> {item['objeto']}
             </p>
-            <div style="font-size: 13px; color: #24292f; margin-bottom: 10px;">
+            <div style="font-size: 13px; color: #24292f; margin-bottom: 10px; background-color: #f6f8fa; padding: 8px 10px; border-radius: 6px;">
                 <strong>Valor Estimado:</strong> {formatar_moeda(item['valor'])} &nbsp;|&nbsp;
-                <strong>Data/Abertura:</strong> {item['data_abertura'][:16].replace('T', ' ')}
+                <strong>Abertura/Proposta:</strong> {data_exibicao} &nbsp;|&nbsp;
+                <span style="color:{cor_txt}; font-weight:bold;">{texto_urg}</span>
             </div>
             <div style="font-size: 12px; color: #1a7f37; background-color: #dafbe1; padding: 4px 8px; border-radius: 4px; display: inline-block; margin-bottom: 12px;">
                 <strong>Palavras-chave:</strong> {item['palavras']}
@@ -298,22 +535,57 @@ def enviar_email(resultados):
     corpo_html = f"""
     <html>
     <body style="font-family: Arial, sans-serif; background-color: #f6f8fa; padding: 20px; color: #24292f;">
-        <div style="max-width: 760px; margin: 0 auto;">
+        <div style="max-width: 820px; margin: 0 auto;">
             <div style="background-color: #1f2328; color: #ffffff; padding: 18px 22px; border-radius: 8px 8px 0 0;">
-                <h2 style="margin: 0; font-size: 20px;">Radar de Licitações - A S Engenharia</h2>
+                <h2 style="margin: 0; font-size: 20px;">Radar de Gestão de Licitações - A S Engenharia</h2>
                 <p style="margin: 4px 0 0 0; font-size: 13px; color: #d0d7de;">
-                    Varredura Nacional PNCP ({data_hoje}) • {len(resultados)} nova(s) oportunidade(s)
+                    Varredura Nacional PNCP ({data_hoje}) • {len(resultados)} oportunidade(s) ordenadas por urgência de abertura
                 </p>
             </div>
-            <div style="padding: 18px 0;">
-                {blocos_html}
+
+            <div style="background-color: #ffffff; padding: 16px; border: 1px solid #d0d7de; border-top: none; margin-bottom: 18px;">
+                <h3 style="margin: 0 0 10px 0; font-size: 15px; color: #24292f;">Resumo Cronológico de Prazos e Propostas</h3>
+                <table style="width: 100%; border-collapse: collapse; font-size: 12px; text-align: left;">
+                    <thead>
+                        <tr style="background-color: #f6f8fa; border-bottom: 2px solid #d0d7de;">
+                            <th style="padding: 8px;">#</th>
+                            <th style="padding: 8px;">Data/Hora Abertura</th>
+                            <th style="padding: 8px;">Prazo</th>
+                            <th style="padding: 8px;">Nicho</th>
+                            <th style="padding: 8px;">Local</th>
+                            <th style="padding: 8px;">Valor Estimado</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {linhas_tabela}
+                    </tbody>
+                </table>
+                <p style="margin: 10px 0 0 0; font-size: 11px; color: #57606a;">
+                    Anexos incluídos: <strong>Planilha CSV</strong> (para controle de proposta e piso no Excel) e <strong>Agenda ICS</strong> (para importar alertas no Google Agenda/Outlook).
+                </p>
             </div>
+
+            {blocos_html}
         </div>
     </body>
     </html>
     """
 
-    msg.attach(MIMEText(corpo_html, "html", "utf-8"))
+    parte_html = MIMEMultipart("alternative")
+    parte_html.attach(MIMEText(corpo_html, "html", "utf-8"))
+    msg.attach(parte_html)
+
+    anexo_csv = MIMEBase("text", "csv", charset="utf-8")
+    anexo_csv.set_payload(gerar_csv_planilha(resultados))
+    encoders.encode_base64(anexo_csv)
+    anexo_csv.add_header("Content-Disposition", f'attachment; filename="Radar_Gestao_{data_arquivo}.csv"')
+    msg.attach(anexo_csv)
+
+    anexo_ics = MIMEBase("text", "calendar", method="PUBLISH")
+    anexo_ics.set_payload(gerar_ics_calendario(resultados))
+    encoders.encode_base64(anexo_ics)
+    anexo_ics.add_header("Content-Disposition", f'attachment; filename="Prazos_PNCP_{data_arquivo}.ics"')
+    msg.attach(anexo_ics)
 
     with smtplib.SMTP(smtp_server, smtp_port, timeout=30) as server:
         server.ehlo()
@@ -323,7 +595,7 @@ def enviar_email(resultados):
         server.login(smtp_user, email_senha)
         server.sendmail(email_remetente, destinatarios, msg.as_string())
 
-    print(f"E-mail enviado com sucesso para: {', '.join(destinatarios)}")
+    print(f"E-mail de gestão enviado com sucesso para: {', '.join(destinatarios)}")
 
 
 if __name__ == "__main__":

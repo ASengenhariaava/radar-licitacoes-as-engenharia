@@ -17,7 +17,7 @@ from email import encoders
 # CONFIGURAÇÕES DO RADAR E GESTÃO - A S ENGENHARIA
 # ==============================================================================
 HISTORICO_FILE = "historico_editais.json"
-DIAS_RETROATIVOS = 3  # Janela diária (para testes amplos, altere para 7)
+DIAS_RETROATIVOS = 1  # Janela diária (para testes amplos, altere para 7)
 
 # 4 = Concorrência Eletrônica, 6 = Pregão Eletrônico, 8 = Dispensa, 12 = Credenciamento
 MODALIDADES = [4, 6, 8, 12]

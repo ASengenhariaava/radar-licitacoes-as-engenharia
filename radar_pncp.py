@@ -7,6 +7,7 @@ import html
 import smtplib
 import unicodedata
 import requests
+import psycopg2
 import fitz  # PyMuPDF
 from datetime import datetime, timedelta
 from email.mime.multipart import MIMEMultipart
@@ -683,8 +684,61 @@ def enviar_telegram(resultados):
     print("Cards enviados com sucesso para o Telegram!")
 
 
+def salvar_editais_postgres(resultados):
+    db_url = os.environ.get("DATABASE_URL", "").strip()
+    if not db_url or not resultados:
+        return
+
+    sql = """
+        INSERT INTO editais_radar (
+            id_pncp, processo, uasg, orgao, local_cidade_uf, uf, modalidade,
+            nicho, objeto, valor_estimado, data_publicacao, data_abertura,
+            data_encerramento, palavras_chave, link_pncp, link_pdf
+        ) VALUES (
+            %s, %s, %s, %s, %s, %s, %s,
+            %s, %s, %s, NULLIF(%s, '')::timestamp, NULLIF(%s, '')::timestamp,
+            NULLIF(%s, '')::timestamp, %s, %s, %s
+        )
+        ON CONFLICT (id_pncp) DO UPDATE SET
+            data_abertura = EXCLUDED.data_abertura,
+            data_encerramento = EXCLUDED.data_encerramento,
+            valor_estimado = EXCLUDED.valor_estimado,
+            link_pdf = COALESCE(NULLIF(EXCLUDED.link_pdf, ''), editais_radar.link_pdf),
+            atualizado_em = NOW();
+    """
+
+    try:
+        conn = psycopg2.connect(db_url)
+        with conn:
+            with conn.cursor() as cur:
+                for item in resultados:
+                    cur.execute(sql, (
+                        item["id"],
+                        item["processo"],
+                        str(item["uasg"] or ""),
+                        item["orgao"],
+                        item["local"],
+                        item["uf"],
+                        item["modalidade"],
+                        item["nicho"],
+                        item["objeto"],
+                        item["valor"],
+                        item["data_publicacao"],
+                        item["data_abertura"],
+                        item["data_encerramento"],
+                        item["palavras"],
+                        item["link"],
+                        item.get("link_pdf", "")
+                    ))
+        conn.close()
+        print(f"{len(resultados)} edital(is) gravado(s) no PostgreSQL com sucesso!")
+    except Exception as e:
+        print(f"[AVISO] Erro ao gravar no PostgreSQL: {e}")
+
+
 if __name__ == "__main__":
     encontrados = buscar_contratacoes_pncp()
     print(f"Total de novos editais filtrados: {len(encontrados)}")
+    salvar_editais_postgres(encontrados)
     enviar_email(encontrados)
     enviar_telegram(encontrados)

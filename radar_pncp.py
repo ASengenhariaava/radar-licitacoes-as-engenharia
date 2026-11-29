@@ -3,6 +3,7 @@ import csv
 import io
 import json
 import time
+import html
 import smtplib
 import unicodedata
 import requests
@@ -65,6 +66,25 @@ NICHOS_PALAVRAS = {
         "laudo tecnico de reforma",
     ],
 }
+
+# Gatilhos que disparam a abertura e leitura interna dos PDFs (TR / Edital)
+GATILHOS_LEITURA_PDF = [
+    "avaliacao",
+    "avaliacoes",
+    "laudo",
+    "laudos",
+    "incendio",
+    "reforma",
+    "insalubridade",
+    "periculosidade",
+    "servicos de engenharia",
+    "servico de engenharia",
+    "consultoria de engenharia",
+    "engenharia consultiva",
+    "pericia tecnica",
+    "elaboracao de projeto",
+    "elaboracao de projetos",
+]
 
 PALAVRAS_NEGATIVAS = [
     "avaliacao de desempenho",
@@ -146,40 +166,62 @@ def classificar_texto(texto):
 
 
 def verificar_anexos_pdf(cnpj, ano, sequencial):
+    """Inspeciona os PDFs (TR/Edital) do PNCP e retorna (nichos, palavras, link_pdf)."""
     url_arquivos = (
         f"https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/arquivos"
     )
     nichos_pdf = set()
     palavras_pdf = set()
+    link_pdf_encontrado = ""
+
     try:
         resp = requests.get(url_arquivos, headers=HEADERS, timeout=20)
         if resp.status_code != 200:
-            return [], []
+            return [], [], ""
         arquivos = resp.json()
         if not isinstance(arquivos, list):
-            return [], []
+            return [], [], ""
 
-        for arq in arquivos[:3]:
+        # Prioriza Termo de Referência, Edital e Projeto Básico
+        arquivos_ordenados = sorted(
+            arquivos,
+            key=lambda a: 0
+            if any(
+                k in normalizar_texto(a.get("titulo") or "")
+                for k in ["termo", "referencia", "edital", "projeto", "anexo"]
+            )
+            else 1,
+        )
+
+        for arq in arquivos_ordenados[:3]:
             uri = arq.get("uri") or arq.get("url")
-            titulo = (arq.get("titulo") or "").lower()
+            titulo = normalizar_texto(arq.get("titulo") or "")
             if not uri:
                 continue
-            if not (uri.lower().endswith(".pdf") or "edital" in titulo or "termo" in titulo):
+            if not (
+                uri.lower().endswith(".pdf")
+                or any(k in titulo for k in ["edital", "termo", "referencia", "projeto"])
+            ):
                 continue
 
-            time.sleep(1.0)
+            time.sleep(0.8)
             pdf_resp = requests.get(uri, headers=HEADERS, timeout=25)
             if pdf_resp.status_code == 200 and pdf_resp.content[:4] == b"%PDF":
+                if not link_pdf_encontrado:
+                    link_pdf_encontrado = uri
                 with fitz.open(stream=pdf_resp.content, filetype="pdf") as doc:
                     texto_paginas = ""
-                    for page in doc[:15]:
+                    for page in doc[:20]:
                         texto_paginas += page.get_text("text") + "\n"
                     n_achados, p_achados = classificar_texto(texto_paginas)
-                    nichos_pdf.update(n_achados)
-                    palavras_pdf.update(p_achados)
+                    if p_achados:
+                        nichos_pdf.update(n_achados)
+                        palavras_pdf.update([f"{p} (PDF)" for p in p_achados])
+                        link_pdf_encontrado = uri
     except Exception:
         pass
-    return sorted(nichos_pdf), sorted(palavras_pdf)
+
+    return sorted(nichos_pdf), sorted(palavras_pdf), link_pdf_encontrado
 
 
 def parse_data_iso(data_str):
@@ -276,17 +318,15 @@ def buscar_contratacoes_pncp():
                     continue
 
                 nichos, palavras = classificar_texto(texto_base)
+                link_pdf = ""
 
-                if not palavras and any(
-                    termo in texto_norm
-                    for termo in ["avaliacao", "avaliacoes", "laudo", "incendio", "reforma", "insalubridade", "periculosidade"]
-                ):
+                if not palavras and any(termo in texto_norm for termo in GATILHOS_LEITURA_PDF):
                     orgao_ent = item.get("orgaoEntidade", {})
                     cnpj = orgao_ent.get("cnpj")
                     ano = item.get("anoCompra")
                     seq = item.get("sequencialCompra")
                     if cnpj and ano and seq:
-                        nichos, palavras = verificar_anexos_pdf(cnpj, ano, seq)
+                        nichos, palavras, link_pdf = verificar_anexos_pdf(cnpj, ano, seq)
 
                 if palavras:
                     orgao = item.get("orgaoEntidade", {}).get("razaoSocial", "Órgão não informado")
@@ -330,6 +370,7 @@ def buscar_contratacoes_pncp():
                             "dt_ordenacao": dt_ref,
                             "palavras": ", ".join(palavras),
                             "link": link_pncp,
+                            "link_pdf": link_pdf,
                         }
                     )
                     historico.add(numero_controle)
@@ -578,41 +619,68 @@ def enviar_telegram(resultados):
         print("Variáveis do Telegram não configuradas. Pulando envio.")
         return
 
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
     data_hoje = datetime.now().strftime("%d/%m %H:%M")
-    linhas = [
-        f"🚨 <b>RADAR PNCP - A S ENGENHARIA</b> ({data_hoje})",
-        f"<b>{len(resultados)} oportunidade(s) encontrada(s):</b>\n"
-    ]
 
-    for idx, item in enumerate(resultados[:10], start=1):
-        abertura = item["data_abertura"] or item["data_encerramento"] or "Ver edital"
-        linhas.append(
-            f"<b>{idx}. {item['nicho']}</b>\n"
-            f"🏛️ {item['orgao']} ({item['local']})\n"
-            f"💰 {formatar_moeda(item['valor'])} | ⏰ {abertura}\n"
-            f"📝 {item['objeto'][:120]}...\n"
-            f"🔗 <a href='{item['link']}'>Abrir Edital no PNCP</a>\n"
+    cabecalho = (
+        f"📡 <b>RADAR PNCP - A S ENGENHARIA</b> ({data_hoje})\n"
+        f"🔎 <b>{len(resultados)}</b> nova(s) oportunidade(s) encontrada(s):"
+    )
+    try:
+        requests.post(
+            url,
+            json={"chat_id": chat_id, "text": cabecalho, "parse_mode": "HTML"},
+            timeout=15,
+        )
+    except Exception as e:
+        print(f"[AVISO] Erro ao enviar cabeçalho no Telegram: {e}")
+
+    for idx, item in enumerate(resultados, start=1):
+        texto_urg, _, _ = calcular_urgencia(item["dt_ordenacao"])
+        abertura = html.escape(item["data_abertura"] or item["data_encerramento"] or "Ver no edital")
+        nicho = html.escape(item["nicho"])
+        orgao = html.escape(item["orgao"])
+        local = html.escape(item["local"])
+        modalidade = html.escape(f"{item['modalidade']} {item['processo']}".strip())
+        uasg = html.escape(str(item["uasg"] or "N/D"))
+        palavras = html.escape(item["palavras"])
+        urgencia_esc = html.escape(texto_urg)
+
+        obj_bruto = item["objeto"]
+        objeto = html.escape(obj_bruto[:320] + ("..." if len(obj_bruto) > 320 else ""))
+
+        card = (
+            f"📌 <b>#{idx} • {nicho}</b>\n"
+            f"🏛️ <b>Órgão:</b> {orgao}\n"
+            f"📍 <b>Local:</b> {local} (UASG: {uasg})\n"
+            f"⚖️ <b>Modalidade:</b> {modalidade}\n"
+            f"💰 <b>Valor Estimado:</b> {formatar_moeda(item['valor'])}\n"
+            f"⏰ <b>Abertura:</b> {abertura} ({urgencia_esc})\n"
+            f"📝 <b>Objeto:</b> {objeto}\n"
+            f"🏷️ <i>Gatilho: {palavras}</i>"
         )
 
-    if len(resultados) > 10:
-        linhas.append(f"...e mais {len(resultados) - 10} oportunidade(s) detalhadas no seu e-mail.")
+        botoes = [[{"text": "🔗 Abrir Edital no PNCP", "url": item["link"]}]]
+        if item.get("link_pdf"):
+            botoes[0].append({"text": "📄 Baixar Anexo PDF", "url": item["link_pdf"]})
 
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = {
-        "chat_id": chat_id,
-        "text": "\n".join(linhas),
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True
-    }
+        payload = {
+            "chat_id": chat_id,
+            "text": card,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+            "reply_markup": {"inline_keyboard": botoes},
+        }
 
-    try:
-        resp = requests.post(url, json=payload, timeout=20)
-        if resp.status_code == 200:
-            print("Resumo enviado com sucesso para o Telegram!")
-        else:
-            print(f"[AVISO] Falha no Telegram (HTTP {resp.status_code}): {resp.text}")
-    except Exception as e:
-        print(f"[AVISO] Erro ao conectar no Telegram: {e}")
+        try:
+            resp = requests.post(url, json=payload, timeout=20)
+            if resp.status_code != 200:
+                print(f"[AVISO] Falha no card #{idx} Telegram (HTTP {resp.status_code}): {resp.text}")
+            time.sleep(0.4)
+        except Exception as e:
+            print(f"[AVISO] Erro ao enviar card #{idx} para o Telegram: {e}")
+
+    print("Cards enviados com sucesso para o Telegram!")
 
 
 if __name__ == "__main__":

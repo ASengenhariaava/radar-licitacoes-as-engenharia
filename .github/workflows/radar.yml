@@ -27,7 +27,7 @@ jobs:
       - name: Instalar dependências
         run: |
           python -m pip install --upgrade pip
-          pip install requests pymupdf
+          pip install requests pymupdf psycopg2-binary
 
       - name: Executar varredura nacional no PNCP
         env:
@@ -38,6 +38,7 @@ jobs:
           EMAIL_DESTINO: ${{ secrets.EMAIL_DESTINO }}
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python radar_pncp.py
 
       - name: Salvar histórico de editais já enviados

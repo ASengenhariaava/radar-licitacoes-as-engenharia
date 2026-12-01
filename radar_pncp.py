@@ -619,7 +619,7 @@ def enviar_telegram(resultados):
 
     if not token or not chat_id:
         print("Variáveis do Telegram não configuradas. Pulando envio.")
-       return
+        return
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     data_hoje = datetime.now().strftime("%d/%m %H:%M")

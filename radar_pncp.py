@@ -15,6 +15,7 @@ from email.mime.text import MIMEText
 from email.mime.base import MIMEBase
 from email import encoders
 
+PAINEL_URL = os.environ.get("PAINEL_URL", "").strip()
 # ==============================================================================
 # CONFIGURAÇÕES DO RADAR E GESTÃO - A S ENGENHARIA
 # ==============================================================================
@@ -623,9 +624,11 @@ def enviar_telegram(resultados):
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     data_hoje = datetime.now().strftime("%d/%m %H:%M")
 
+   link_painel = f"\n📊 <a href='{PAINEL_URL}'>Abrir Painel Kanban (A S Engenharia)</a>" if PAINEL_URL else ""
     cabecalho = (
         f"📡 <b>RADAR PNCP - A S ENGENHARIA</b> ({data_hoje})\n"
         f"🔎 <b>{len(resultados)}</b> nova(s) oportunidade(s) encontrada(s):"
+        f"{link_painel}"
     )
     try:
         requests.post(

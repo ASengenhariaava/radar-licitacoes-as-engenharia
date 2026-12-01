@@ -39,6 +39,7 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PAINEL_URL: ${{ secrets.PAINEL_URL }}
         run: python radar_pncp.py
 
       - name: Salvar histórico de editais já enviados

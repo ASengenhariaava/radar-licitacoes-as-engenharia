@@ -619,16 +619,14 @@ def enviar_telegram(resultados):
 
     if not token or not chat_id:
         print("Variáveis do Telegram não configuradas. Pulando envio.")
-        return
+       return
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     data_hoje = datetime.now().strftime("%d/%m %H:%M")
-
-   link_painel = f"\n📊 <a href='{PAINEL_URL}'>Abrir Painel Kanban (A S Engenharia)</a>" if PAINEL_URL else ""
     cabecalho = (
         f"📡 <b>RADAR PNCP - A S ENGENHARIA</b> ({data_hoje})\n"
         f"🔎 <b>{len(resultados)}</b> nova(s) oportunidade(s) encontrada(s):"
-        f"{link_painel}"
+        + (f"\n📊 <a href='{PAINEL_URL}'>Abrir Painel Kanban (A S Engenharia)</a>" if PAINEL_URL else "")
     )
     try:
         requests.post(
